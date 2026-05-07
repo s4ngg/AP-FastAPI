@@ -1,0 +1,42 @@
+name: FastAPI Deploy
+
+on:
+  push:
+    branches: [ "develop" ]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. 코드 체크아웃
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # 2. AWS 인증
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      # 3. S3에 코드 업로드
+      - name: Upload to S3
+        run: |
+          zip -r fastapi.zip . -x "*.pyc" -x "__pycache__/*"
+          aws s3 cp fastapi.zip s3://${{ secrets.BACKEND_S3_BUCKET_NAME }}/deploy/fastapi.zip
+
+      # 4. EC2에서 배포 (SSM)
+      - name: Deploy to EC2 via SSM
+        run: |
+          aws ssm send-command \
+            --instance-ids ${{ secrets.FASTAPI_EC2_INSTANCE_ID }} \
+            --document-name "AWS-RunShellScript" \
+            --parameters 'commands=[
+              "aws s3 cp s3://${{ secrets.BACKEND_S3_BUCKET_NAME }}/deploy/fastapi.zip /home/ec2-user/fastapi.zip",
+              "cd /home/ec2-user && unzip -o fastapi.zip -d AP-FastAPI",
+              "cd /home/ec2-user/AP-FastAPI && pip install -r requirements.txt",
+              "sudo fuser -k 8000/tcp || true",
+              "nohup uvicorn main:app --host 0.0.0.0 --port 8000 --workers 2 > /tmp/fastapi.log 2>&1 &"
+            ]'
